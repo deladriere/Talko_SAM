@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-enum class Fx : uint8_t { Off, RingMod, Reverb, Delay, Glitch, Saturation, Growl, Count };
+enum class Fx : uint8_t { Off, RingMod, Reverb, Delay, Glitch, Saturation, Growl, Chord, Count };
 
 constexpr uint16_t GlitchHold = 1;  // Reserved for stuttering until the next noon decision.
 

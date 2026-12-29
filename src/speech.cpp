@@ -1,5 +1,7 @@
 #include "speech.h"
 #include "fx.h"
+#include "user_banks.h"
+#include <cstdio>
 
 #include <Arduino.h>
 #include <SamData.h>
@@ -41,7 +43,9 @@ std::atomic<uint32_t> gateEpoch{0};
 std::atomic<uint32_t> renderEpoch{0};
 uint32_t historyEpoch = 0;
 
-uint8_t history[HistorySize];
+uint8_t history[HistorySize], historyPhones[HistorySize];
+volatile unsigned underruns = 0;
+std::atomic<bool> producing{false};
 uint historyWrite = 0;
 uint historyCount = 0;
 uint replayPhase = 0;
@@ -63,13 +67,15 @@ std::atomic<uint32_t> controls{DefaultControls};
 uint32_t controlsAtErrorPress = DefaultControls;  // Written on the panel core.
 std::atomic<uint32_t> replayControls{DefaultControls};
 
+// Copy both strings so USB edits cannot change pending or sounding entries.
+struct Label { char text[Editor::TextBytes + 1]; };
 struct Phrase {
-  const char *text;
-  const char *label;
-  bool phonetic;
+  char text[122];
+  Label label;
   uint8_t voice;
   uint32_t epoch;
 };
+unsigned dropped = 0;
 
 queue_t phrases;
 queue_t consoleLabels;
@@ -119,6 +125,7 @@ uint8_t nextStutterSample(bool manual) {
   uint first = (historyWrite + HistorySize - length) & HistoryMask;
   uint offset = replayPhase >> FractionBits;
   uint fraction = replayPhase & (UnitScale - 1);
+  playedPhoneme.store(historyPhones[(first + offset) & HistoryMask], std::memory_order_relaxed);
   uint a = history[(first + offset) & HistoryMask];
   uint b = history[offset + 1 == length ? first : (first + offset + 1) & HistoryMask];
   uint sample = (a * (UnitScale - fraction) + b * fraction + UnitScale / 2) >> FractionBits;
@@ -163,14 +170,16 @@ uint8_t nextSample(uint16_t glitchInterval) {
   }
 
   if (read == write) {
+    if (historyCount && producing.load(std::memory_order_relaxed)) ++underruns;
     playedPhoneme.store(0, std::memory_order_relaxed);
     historyCount = 0;
     return Silence;
   }
   uint8_t sample = pcm[read & QueueMask];
   playedPhoneme.store(pcmPhonemes[read & QueueMask], std::memory_order_relaxed);
-  readIndex.store(read + 1, std::memory_order_release);
+  historyPhones[historyWrite] = pcmPhonemes[read & QueueMask];
   history[historyWrite] = sample;
+  readIndex.store(read + 1, std::memory_order_release);
   historyWrite = (historyWrite + 1) & HistoryMask;
   if (historyCount < HistorySize) {
     ++historyCount;
@@ -205,37 +214,37 @@ void outputSample(void *context, unsigned char sample) {
   writeIndex.store(write + 1, std::memory_order_release);
 
   if (context) {
-    auto &label = *static_cast<const char **>(context);
+    auto &label = *static_cast<Label **>(context);
     if (label) {
-      // Report the first sample of a started phrase, never a pending trigger.
-      queue_try_add(&consoleLabels, &label);
+      queue_try_add(&consoleLabels, label);
       label = nullptr;
     }
   }
 }
 
-void speak(Phrase phrase) {
-  char input[256] = {};
-  size_t length = strlen(phrase.text);
-  if (length > sizeof(input) - 3) {
-    return;
-  }
+void drainSamples();
 
+void speak(Phrase &phrase) {
   engineData = {};
   resetGrowl();
-  memcpy(input, phrase.text, length);
-  input[length] = phrase.phonetic ? '\x9b' : '[';
-  if (!phrase.phonetic && !TextToPhonemes(input)) {
-    return;
-  }
-
+  char input[256]{};
+  strcpy(input, phrase.text);
+  input[strlen(input)] = '\x9b';
   const Voice &voice = voices[phrase.voice];
   SetSpeed(voice.speed);
   SetPitch(voice.pitch);
   SetMouth(voice.mouth);
   SetThroat(voice.throat);
   SetInput(input);
-  SAMMain(outputSample, &phrase.label);
+  Label *label = &phrase.label;
+  producing.store(true, std::memory_order_relaxed);
+  SAMMain(outputSample, &label);
+  producing.store(false, std::memory_order_relaxed);
+  drainSamples();
+  if (!label) {
+    Label stop{"STOP"};
+    queue_try_add(&consoleLabels, &stop);
+  }
 }
 
 void drainSamples() {
@@ -252,8 +261,8 @@ bool core1_separate_stack = true;
 
 void setupSpeech() {
   setupEffects();
-  queue_init(&phrases, sizeof(Phrase), 1);
-  queue_init(&consoleLabels, sizeof(const char *), 8);
+  queue_init(&phrases, sizeof(Phrase), 16);
+  queue_init(&consoleLabels, sizeof(Label), 16);
 
   audioSlice = pwm_gpio_to_slice_num(AudioPin);
   audioChannel = pwm_gpio_to_channel(AudioPin);
@@ -273,9 +282,11 @@ void setupSpeech() {
   pwm_set_enabled(audioSlice, true);
 }
 
+void loop1();
+
 void speakStartup(const char *phrase) {
-  speak({phrase, nullptr, false, 0, 0});
-  drainSamples();
+  triggerSpeech(phrase, phrase, false, 0);
+  loop1();
 }
 
 void startSpeechWorker() {
@@ -297,47 +308,79 @@ void loop1() {
   renderEpoch.store(phrase.epoch, std::memory_order_relaxed);
   rendering.store(true, std::memory_order_relaxed);
   speak(phrase);
-  drainSamples();
   rendering.store(false, std::memory_order_relaxed);
 }
 
-void triggerSpeech(const char *phrase, const char *label, bool phonetic, uint8_t voice) {
-  Phrase next{phrase, label, phonetic, voice, gateEpoch.load(std::memory_order_relaxed)};
-  // Keep only the most recent pending trigger during a phrase.
-  Phrase pending;
-  queue_try_remove(&phrases, &pending);
-  queue_try_add(&phrases, &next);
+void clearPending() {
+  Phrase discarded;
+  while (queue_try_remove(&phrases, &discarded)) {}
 }
 
-void serviceSpeechConsole() {
+void triggerSpeech(const char *text, const char *label, bool phonetic, uint8_t voice, bool enqueue) {
+  Phrase next{};
+  if (strlen(label) >= sizeof next.label.text) return;
+  if (phonetic) {
+    if (strlen(text) >= sizeof next.text) return;
+    strcpy(next.text, text);
+  } else {
+    Editor::Slot s{'T', {}};
+    if (strlen(text) >= sizeof s.text) return;
+    strcpy(s.text, text);
+    Editor::Pronunciation pr;
+    if (Editor::convert(s, pr)) return;
+    strcpy(next.text, pr.codes);
+  }
+  strcpy(next.label.text, label);
+  next.voice = voice;
+  next.epoch = gateEpoch.load(std::memory_order_relaxed);
+  if (!enqueue) clearPending();
+  if (!queue_try_add(&phrases, &next)) ++dropped;
+}
+
+char panelStatus[96]{};
+
+void serviceSpeechConsole(uint8_t voice) {
   constexpr char Request[] = "\x1eSAM\x1f";
-  static uint8_t line[64];
-  static size_t sent = 0;
-  static size_t length = 0;
-  static size_t requestOffset = 0;
-  static bool mouthEnabled = false;
+  static uint8_t line[Editor::ReplyBytes + 10];
+  static char command[224], reply[Editor::ReplyBytes];
+  static size_t sent = 0, length = 0, requestOffset = 0, used = 0;
+  static bool mouthEnabled = false, overflow = false;
   static uint8_t lastPhoneme = 255;
-  const char *label;
+  Label label;
 
   if (!Serial) {
     sent = length;
-    requestOffset = 0;
-    mouthEnabled = false;
+    requestOffset = used = 0;
+    reply[0] = 0;
+    overflow = mouthEnabled = false;
+    Editor::disconnect();
     queue_try_remove(&consoleLabels, &label);
     return;
   }
-
-  // Console requests framed mouth data. Ordinary USB serial monitors get labels.
-  for (unsigned i = 0; i < 16 && Serial.available(); ++i) {
-    int byte = Serial.read();
-    if (byte == Request[requestOffset]) {
-      if (++requestOffset == sizeof(Request) - 1) {
+  for (unsigned i = 0; !*reply && i < 48 && Serial.available(); ++i) {
+    int c = Serial.read();
+    if (c == 0x1e || requestOffset) {
+      if (c == 0x1e) requestOffset = 0;
+      if (c != Request[requestOffset]) requestOffset = 0;
+      else if (++requestOffset == sizeof(Request) - 1) {
         mouthEnabled = true;
-        lastPhoneme = 255; // Send the current state as soon as the request arrives.
+        lastPhoneme = 255;
         requestOffset = 0;
       }
-    } else {
-      requestOffset = (byte == Request[0]) ? 1 : 0;
+    } else if (c == '\n') {
+      command[used] = 0;
+      if (!strncmp(command, "SAMU ", 5)) {
+        if (overflow) strcpy(reply,"ERR LENGTH");
+        else if (!strcmp(command + 5, "STATUS"))
+          snprintf(reply, sizeof reply, "OK STATUS %s busy=%d drops=%u underruns=%u",
+                   panelStatus, int(isSpeaking()), dropped, unsigned(underruns));
+        else Editor::command(command + 5, reply, voice);
+      }
+      used = 0;
+      overflow = false;
+    } else if (c != '\r') {
+      if (c < 32 || c > 126 || used >= sizeof command - 1) overflow = true;
+      else command[used++] = char(c);
     }
   }
 
@@ -347,7 +390,10 @@ void serviceSpeechConsole() {
   }
   if (sent == length) {
     uint8_t phoneme = playedPhoneme.load(std::memory_order_relaxed);
-    if (mouthEnabled && phoneme != lastPhoneme) {
+    if (*reply) {
+      length = snprintf(reinterpret_cast<char *>(line), sizeof line, "\x1eSAMU %s\x1f", reply);
+      reply[0] = 0;
+    } else if (mouthEnabled && phoneme != lastPhoneme) {
       char code[3];
       GetPhonemeCode(phoneme, code);
       memcpy(line, "\x1eSAM:", 5);
@@ -356,8 +402,8 @@ void serviceSpeechConsole() {
       line[length++] = 0x1f;
       lastPhoneme = phoneme;
     } else if (queue_try_remove(&consoleLabels, &label)) {
-      size_t textLength = min(strlen(label), sizeof(line) - 2);
-      memcpy(line, label, textLength);
+      size_t textLength = strlen(label.text);
+      memcpy(line, label.text, textLength);
       line[textLength] = '\r';
       line[textLength + 1] = '\n';
       length = textLength + 2;
@@ -370,6 +416,7 @@ void serviceSpeechConsole() {
 }
 
 void stopSpeech() {
+  clearPending();
   uint32_t epoch = gateEpoch.load(std::memory_order_relaxed);
   gateEpoch.store(epoch + 1, std::memory_order_release);
 }
@@ -397,7 +444,7 @@ void setErrorHeld(bool held) {
 }
 
 bool isSpeaking() {
-  return rendering.load(std::memory_order_relaxed);
+  return !queue_is_empty(&phrases) || rendering.load(std::memory_order_relaxed);
 }
 
 bool isStuttering() {

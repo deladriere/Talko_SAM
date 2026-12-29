@@ -149,6 +149,9 @@ void setEffect(Fx effect, uint16_t adc) {
   case Fx::Saturation:
     parameter = 7 * amount;
     break;
+  case Fx::Chord:
+    if (adc > 70) parameter = (adc - 70u) * Unity / (AdcMaximum - 70);
+    break;
   case Fx::Growl:
     parameter = amount;
     break;
@@ -189,13 +192,15 @@ uint8_t processOutputFx(uint8_t sample, FxSettings settings) {
                 77 * tap(samplesForMs(320))) >> 8;
     int decay = 38 + ((166 * parameter) >> 8);
     int wet = (taps * decay) >> 8;
-    pushDelay(dry + ((wet * 90) >> 8));
+    // Signed shifts round a negative residue down to -1 forever. Truncate
+    // both feedback paths toward zero so even the last echo dies away.
+    pushDelay(dry + wet * 90 / Unity);
     output = mixSamples(dry, wet, (90 * parameter) >> 8);
     break;
   }
   case Fx::Delay: {
     int wet = tap(parameter);
-    pushDelay(dry + ((wet * 110) >> 8));
+    pushDelay(dry + wet * 110 / Unity);
     output = mixSamples(dry, wet, 96);
     break;
   }
@@ -212,10 +217,20 @@ uint8_t processOutputFx(uint8_t sample, FxSettings settings) {
   case Fx::Off:
   case Fx::Glitch:
   case Fx::Growl:
+  case Fx::Chord:
   case Fx::Count:
     return sample;
   }
+  if (settings.effect == Fx::Reverb || settings.effect == Fx::Delay) {
+    // Round the wet mix to the nearest output code around the PWM midpoint.
+    return (limitSample(output + InternalScale / 2) + InternalLimit) >> 7;
+  }
   return (limitSample(output) + InternalLimit) >> 7;
+}
+
+uint16_t TalkoSamChordAmount() {
+  const auto fx = effectSettings();
+  return fx.effect == Fx::Chord ? fx.parameter : 0;
 }
 
 void resetGrowl() {

@@ -282,51 +282,33 @@ void PrepareOutput()
 //void Code48431()
 void InsertBreath()
 {
-	unsigned char mem54;
-	unsigned char mem55;
-	unsigned char index; //variable Y
-	mem54 = 255;
-	X++;
-	mem55 = 0;
-	unsigned char mem66 = 0;
-	while(1)
-	{
-		//pos48440:
-		X = mem66;
-		index = phonemeindex[X];
-		if (index == 255) return;
-		mem55 += phonemeLength[X];
-
-		if (mem55 < 232)
-		{
-			if (index != 254) // ML : Prevents an index out of bounds problem
-			{
-				A = flags2[index]&1;
-				if(A != 0)
-				{
-					X++;
-					mem55 = 0;
-					Insert(X, 254, mem59, 0);
-					mem66++;
-					mem66++;
-					continue;
-				}
-			}
-			if (index == 0) mem54 = X;
-			mem66++;
-			continue;
-		}
-		X = mem54;
-		phonemeindex[X] = 31;   // 'Q*' glottal stop
-		phonemeLength[X] = 4;
-		stress[X] = 0;
-		X++;
-		mem55 = 0;
-		Insert(X, 254, mem59, 0);
-		X++;
-		mem66 = X;
-	}
-
+    // The renderer has 256 frames and room for 59 sounds plus its sentinel.
+    // Prefer a word boundary. Continuous phonemes may have no space at all.
+    unsigned frames = 0, sounds = 0, start = 0, space = 0;
+    for (unsigned i = 0; i < 254 && phonemeindex[i] != 255; ) {
+        unsigned code = phonemeindex[i];
+        if (!code) {
+            space = i++;
+            continue;
+        }
+        unsigned duration = phonemeLength[i];
+        if (!duration || duration > 220) duration = phonemeLength[i] = 1;
+        if (frames + duration >= 232 || sounds >= 58) {
+            if (space > start) {
+                i = space;
+                phonemeindex[i] = 31;
+                phonemeLength[i++] = 4;
+            }
+        } else {
+            frames += duration;
+            ++sounds;
+            ++i;
+            if (!(flags2[code] & 1)) continue;
+        }
+        Insert(i++, 254, 0, 0);
+        start = i;
+        frames = sounds = 0;
+    }
 }
 
 // Iterates through the phoneme buffer, copying the stress value from
@@ -1157,6 +1139,7 @@ void AdjustLengths()
 
 		// Loop backwards from this point
 pos48644:
+		if (X == 0) break;
 
         // back up one phoneme
 		X--;

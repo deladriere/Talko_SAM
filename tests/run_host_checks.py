@@ -19,7 +19,7 @@ def main():
         raise SystemExit("Install Clang and clang++ to run the host checks.")
 
     flags = [
-        "-O1", "-g", "-fsanitize=address", "-fno-omit-frame-pointer",
+        "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
         "-I" + str(host), "-I" + str(project / "src"),
         "-I" + str(project / "lib" / "ESP8266SAM" / "src"),
     ]
@@ -39,7 +39,7 @@ def main():
         subprocess.run([str(program)], check=True)
         playback = build / "playback"
         subprocess.run([
-            cxx, "-std=c++17", *flags, str(host / "playback.cpp"),
+            cxx, "-std=c++17", *flags, str(host / "playback.cpp"), str(host / "panel.cpp"), str(project / "src" / "user_banks.cpp"),
             str(project / "src" / "fx.cpp"), *objects, "-o", str(playback),
         ], check=True)
         subprocess.run([str(playback)], check=True)

@@ -20,14 +20,15 @@ The Talko changes by Jean-Luc Deladrière / Polaxis are:
 
 | File | Changes from the upstream commit |
 |---|---|
-| `lib/ESP8266SAM/src/render.c` | Reset output state, live speed/pitch hooks, gate cancellation, Growl hook, and phoneme tracking. |
-| `lib/ESP8266SAM/src/sam.c` | Output reset, phoneme-code export, parser bounds and phoneme-length fixes. |
+| `lib/ESP8266SAM/src/render.c` | Reset output state, live speed/pitch hooks, gate cancellation, Growl hook, Chord synthesis, phoneme tracking, independent synthesis registers and guarded interpolation. |
+| `lib/ESP8266SAM/src/sam.c` | Output reset, phoneme-code export, parser bounds, phoneme-length fixes and bounded breath groups. |
+| `lib/ESP8266SAM/src/reciter.c` | Independent editor registers and scratch space, reject excessive output. |
 | `lib/ESP8266SAM/src/SamData.h` | Add the output phoneme field. The original chris.l author notice is retained. |
 | `lib/ESP8266SAM/src/render.h` | Declare output reset. |
 | `lib/ESP8266SAM/src/sam.h` | Declare phoneme-code export. |
-| `lib/ESP8266SAM/src/TalkoSamControls.h` | New hooks connecting the engine to Talko controls and effects. |
+| `lib/ESP8266SAM/src/TalkoSamControls.h` | New hooks connecting the engine to Talko controls and effects, including Chord amount. |
 
-`ReciterTabs.h`, `RenderTabs.h`, `SamTabs.h`, `reciter.c`, `reciter.h`, and
+`ReciterTabs.h`, `RenderTabs.h`, `SamTabs.h`, `reciter.h`, and
 both `esp8266sam_debug` files match that upstream commit byte for byte.
 The upstream `ESP8266SAM.cpp` and `ESP8266SAM.h` wrapper files are not
 included; Talko calls the vendored C engine directly.
@@ -50,3 +51,9 @@ including its RP2040 SDK support. Arduino-Pico's LGPL 2.1 text is included in
 See that framework's [source and dependency notices](https://github.com/earlephilhower/arduino-pico/blob/b8864711cd7801b7062c10f6b84d67f90284723b/README.md)
 for its components and their separate licenses. The pinned PlatformIO build
 configuration and project sources allow rebuilding and relinking the firmware.
+
+## Talko Kanabot
+
+The editor shell, serial transport, user-bank display and storage are adapted
+from Talko Kanabot 1.0 by Jean-Luc Deladrière / Polaxis. See
+[the MIT notice](LICENSE-Kanabot). This applies to those components only.

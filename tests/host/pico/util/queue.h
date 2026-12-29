@@ -31,3 +31,4 @@ inline void queue_remove_blocking(queue_t *q, void *item) {
   bool removed = queue_try_remove(q, item);
   assert(removed);
 }
+inline bool queue_is_empty(queue_t *q) { return q->items.empty(); }

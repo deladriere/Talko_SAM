@@ -16,3 +16,9 @@ inline void pwm_clear_irq(unsigned) {}
 inline void pwm_set_irq_enabled(unsigned, bool) {}
 inline void irq_set_enabled(unsigned, bool) {}
 inline void pwm_set_enabled(unsigned, bool) {}
+inline unsigned hostSegments;
+inline void pwm_set_gpio_level(unsigned pin,unsigned level) {
+  if (level) hostSegments |= 1u << (pin-5);
+  else hostSegments &= ~(1u << (pin-5));
+}
+inline void pwm_set_wrap(unsigned,unsigned) {}

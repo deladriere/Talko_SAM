@@ -1,5 +1,18 @@
 # Release notes
 
+## 1.1 — 2026-12-29
+
+[Install in the Talko App Store](https://www.polaxis.be/talko-alternative-firmwares/) · [Open the editor](https://deladriere.github.io/Talko_SAM/GUI/) · [Read the manual](https://www.polaxis.be/talko-sam-user-manual/)
+
+- Add Chord (`C`) after Growl. FX brings in a perfect fifth and then an octave.
+- Fix Reverb and Delay rounding so the last echoes fade to silence.
+- Add a phoneme keyboard, English conversion, suggested phrases and JSON bank backups.
+
+- Add U1–U5 with 50 persistent text or phoneme slots and a desktop Web Serial editor.
+- Add Queue mode, mode cues and the Kanabot flashing U. Preserve voice and FX indicators.
+- Validate pronunciation length, split long phoneme sequences, and check bank writes.
+- Track replay articulation during ERROR and send STOP at speech end or cutoff.
+
 ## 1.0.1 - 2026-11-07
 
 - In the middle switch position, gate-off stops the voice and clears pending

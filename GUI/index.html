@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Talko 2 S.A.M. · User bank editor</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="editor.css">
+  <script defer src="editor.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Talko 2 S.A.M.</h1>
+        <p>User bank editor</p>
+      </div>
+      <div class="connection">
+        <span id="connection" role="status">Disconnected</span>
+        <button id="connect" class="outline" type="button">Connect Talko</button>
+      </div>
+    </header>
+    <div class="toolbar">
+      <div class="banks" role="group" aria-label="User bank">
+        <svg id="bank-display" viewBox="0 0 52 86" role="img" aria-label="Editor bank U1">
+          <path d="M10 6H42 M45 10V39 M45 47V76 M42 80H10 M7 76V47 M7 39V10 M10 43H42" stroke="#382325" stroke-width="6"/>
+          <path id="bank-segments" stroke="#ff574e" stroke-width="6"/>
+        </svg>
+        <button type="button">U1</button>
+        <button type="button">U2</button>
+        <button type="button">U3</button>
+        <button type="button">U4</button>
+        <button type="button">U5</button>
+      </div>
+      <div class="actions">
+        <button id="import" type="button">Import</button>
+        <input type="file" id="file" accept=".json,application/json" hidden>
+        <button id="export" type="button">Export</button>
+        <button id="paste" type="button">Paste lines</button>
+        <button id="examples" type="button">Load examples</button>
+        <button id="read" type="button" disabled>Read bank</button>
+        <button id="save" class="primary" type="button" disabled>Save bank</button>
+      </div>
+    </div>
+    <div class="workspace">
+      <ol id="slots" class="slots" aria-label="SOUND slots"></ol>
+      <section class="inspector" aria-labelledby="slot-heading">
+        <h2 id="slot-heading">U1 · Slot 01</h2>
+        <div id="suggestion-note" hidden>
+          <span id="suggestion-text"></span>
+          <button type="button" id="toggle-suggestions">Hide suggestions</button>
+        </div>
+        <div class="choices" role="group" aria-label="Input mode">
+          <button type="button" id="english">English text</button>
+          <button type="button" id="phones">SAM phonemes</button>
+        </div>
+        <p id="reading" hidden></p>
+        <label for="phrase" class="sr-only">Phrase</label>
+        <textarea id="phrase" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off"
+          aria-describedby="hint"></textarea>
+        <p id="hint" class="hint"></p>
+        <div class="actions">
+          <button id="preview" type="button" class="primary" disabled>Preview on Talko</button>
+          <button id="stop" type="button" disabled>Stop</button>
+          <button id="clear" type="button">Clear slot</button>
+        </div>
+        <div class="pronunciation">
+          <h3>Pronunciation</h3>
+          <p id="codes"></p>
+          <button id="convert" type="button">Edit as phonemes</button>
+        </div>
+        <p id="status" class="status" role="status"></p>
+      </section>
+      <details class="keyboard" open>
+        <summary>Phoneme keyboard</summary>
+        <fieldset id="keyboard-controls">
+          <legend class="sr-only">Insert phonemes</legend>
+          <div class="keyboard-controls">
+            <div id="groups" class="choices" role="group" aria-label="Sound group"></div>
+          </div>
+          <div id="keys"></div>
+          <p class="hint" id="key-hint"></p>
+        </fieldset>
+        <section class="phoneme-guide" aria-labelledby="guide-heading">
+          <h3 id="guide-heading">How to read <code>/H<strong>EH4</strong>LOW</code> (hello)</h3>
+          <p>The <code>4</code> stresses the vowel just before it. SAM holds <code>EH4</code> longer and pitches it higher than <code>EH</code>.</p>
+          <p>Under <b>More</b>, choose a stress digit from <code>1</code> (highest pitch) to <code>8</code> (lowest). Leave it out for normal pronunciation.</p>
+          <p>The slash is part of the sound code. Use <code>/H</code> as in <i>hat</i> and <code>/X</code> as in <i>who</i>.</p>
+        </section>
+      </details>
+    </div>
+    <footer>Turn the encoder past 9 to reach U1–U5. SOUND selects slots 01–10. An empty slot is silent.</footer>
+    <dialog id="bulk">
+      <form method="dialog">
+        <h2>Paste lines</h2>
+        <p>One English phrase per line, up to ten. Start a line with /p followed by a space for phonemes. A blank line clears its slot.</p>
+        <textarea id="lines" rows="10" aria-label="Lines to paste"></textarea>
+        <div class="actions">
+          <button value="cancel">Cancel</button>
+          <button class="primary" value="paste">Apply from slot 01</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>

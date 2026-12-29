@@ -5,6 +5,8 @@
 #include <hardware/sync.h>
 
 #include "banks.h"
+#include "user_banks.h"
+#include "user_display.h"
 #include "fx.h"
 #include "speech.h"
 #include "ws2812.pio.h"
@@ -41,8 +43,20 @@ constexpr uint AdcCenter = 2048;
 constexpr uint AdcMax = 4095;
 constexpr uint SoundMax = 4000;
 constexpr uint8_t VersionMajor = 1;
-constexpr uint8_t VersionMinor = 0;
-constexpr uint8_t VersionPatch = 1;
+constexpr uint8_t VersionMinor = 1;
+enum Mode { Speak, Gate, Queue };
+constexpr uint8_t ModeGlyphs[] = {0x6d, 0x3d, 0x67};
+Mode mode, pendingMode;
+uint32_t modeChangedAt = 0, modeShownAt = 0, clicks = 0;
+bool showMode = false;
+UserDisplay userDisplay;
+
+Mode readMode() {
+  const uint32_t pins = gpio_get_all();
+  if (!(pins & (1u << ModeA))) return Speak;
+  if (!(pins & (1u << ModeB))) return Queue;
+  return Gate;
+}
 
 // Common cathode display masks, from segment A in bit 0 to G in bit 6.
 constexpr uint8_t Digits[] = {
@@ -65,6 +79,7 @@ constexpr uint8_t FxGlyphs[] = {
     0x79, // E, Glitch
     0x6d, // S, Saturation
     0x7d, // G, Growl
+    0x39, // C, Chord
 };
 static_assert(sizeof(FxGlyphs) == unsigned(Fx::Count));
 constexpr uint8_t SnakeSegments[] = {0, 1, 6, 4, 3, 2, 6, 5};
@@ -120,7 +135,8 @@ uint8_t selectedVoice = 0;
 uint8_t pendingVoice = 0;
 uint8_t lastEncoderState = 0;
 int8_t encoderSteps = 0;
-volatile int encoderDetents = 0;
+volatile int8_t turns[32];
+volatile uint8_t turnIn = 0, turnOut = 0;
 bool voiceGesture = false;
 bool fxPage = false;
 Fx selectedFx = Fx::Off;
@@ -172,15 +188,22 @@ void encoderInterrupt() {
   encoderSteps += transitions[(lastEncoderState << 2) | state];
   lastEncoderState = state;
   if (encoderSteps == 4 || encoderSteps == -4) {
-    encoderDetents += encoderSteps > 0 ? 1 : -1;
+    uint8_t next = (turnIn + 1) & 31;
+    if (next != turnOut) {
+      turns[turnIn] = encoderSteps > 0 ? 1 : -1;
+      turnIn = next;
+    }
     encoderSteps = 0;
   }
 }
 
 int takeEncoderMovement() {
   uint32_t state = save_and_disable_interrupts();
-  int movement = encoderDetents;
-  encoderDetents = 0;
+  int movement = 0;
+  if (turnIn != turnOut) {
+    movement = turns[turnOut];
+    turnOut = (turnOut + 1) & 31;
+  }
   restore_interrupts(state);
   return movement;
 }
@@ -211,7 +234,6 @@ void updatePots(uint32_t now) {
   }
   setSpeechControls(periodScale(speedPot.value()), periodScale(pitchPot.value()));
   setEffect(selectedFx, fxPot.value());
-  serviceSpeechConsole();
 }
 
 void drawDisplay(uint8_t mask, bool dot, uint brightness) {
@@ -228,80 +250,80 @@ void drawDisplay(uint8_t mask, bool dot, uint brightness) {
   pwm_set_gpio_level(DecimalPoint, dot ? DisplayBrightness : 0);
 }
 
-void flashVersionLed(uint32_t grb, uint8_t count) {
-  for (uint8_t i = 0; i < count; ++i) {
-    pio_sm_put_blocking(pio0, NeoPixelStateMachine, grb << 8);
-    delay(150);
-    pio_sm_put_blocking(pio0, NeoPixelStateMachine, 0);
-    delay(300);
-  }
-}
-
 void showVersionLed() {
   uint offset = pio_add_program(pio0, &ws2812_program);
   ws2812_program_init(pio0, NeoPixelStateMachine, offset, NeoPixelPin,
                       NeoPixelFrequency, false);
   pio_sm_put_blocking(pio0, NeoPixelStateMachine, 0);
   delay(5);
-
-  // Talko2 uses red for major, blue for the separator, and green for minor.
-  flashVersionLed(100u << 8, VersionMajor);
-  delay(200);
-  flashVersionLed(255u, 1);
-  delay(200);
-  flashVersionLed(100u << 16, VersionMinor);
-  delay(200);
-  if (VersionPatch != 0) {
-    flashVersionLed(255u, 1);
-    delay(200);
-    flashVersionLed(100u << 16, VersionPatch);
-    delay(200);
-  }
 }
 
 void announceVersion() {
   speakStartup("VERSION");
   drawDisplay(Digits[VersionMajor], false, DisplayBrightness);
+  pio_sm_put_blocking(pio0, NeoPixelStateMachine, 100u << 16);
   speakStartup(numbers[VersionMajor]);
-  delay(500);
+  pio_sm_put_blocking(pio0, NeoPixelStateMachine, 0);
+  delay(200);
   drawDisplay(0, true, DisplayBrightness);
+  pio_sm_put_blocking(pio0, NeoPixelStateMachine, 255u << 8);
   speakStartup("POINT");
-  delay(500);
+  pio_sm_put_blocking(pio0, NeoPixelStateMachine, 0);
+  delay(200);
   drawDisplay(Digits[VersionMinor], false, DisplayBrightness);
+  pio_sm_put_blocking(pio0, NeoPixelStateMachine, 100u << 24);
   speakStartup(numbers[VersionMinor]);
-  delay(500);
-  if (VersionPatch != 0) {
-    drawDisplay(0, true, DisplayBrightness);
-    speakStartup("POINT");
-    delay(500);
-    drawDisplay(Digits[VersionPatch], false, DisplayBrightness);
-    speakStartup(numbers[VersionPatch]);
-    delay(500);
+  pio_sm_put_blocking(pio0, NeoPixelStateMachine, 0);
+  delay(200);
+  for (uint8_t i = 1; i < VersionMinor; ++i) {
+    pio_sm_put_blocking(pio0, NeoPixelStateMachine, 100u << 24);
+    delay(150);
+    pio_sm_put_blocking(pio0, NeoPixelStateMachine, 0);
+    delay(200);
   }
+}
+
+uint errorBrightness(uint32_t now) {
+  static uint32_t last = 0;
+  static uint level = DisplayBrightness;
+  if (now - last >= 50) {
+    last = now;
+    level = random(100) < 30 ? random(20,70) : random(70,100);
+    if (random(100) < 5) level = 0;
+  }
+  return level;
 }
 
 void updateDisplay(uint32_t now, uint8_t voice) {
   if (now - lastActivityAt >= IdleMs) {
+    userDisplay.hide();
     uint index = ((now - lastActivityAt - IdleMs) / 300) % sizeof(SnakeSegments);
     drawDisplay(1u << SnakeSegments[index], false, IdleBrightness);
     return;
   }
 
-  uint8_t mask = Digits[selectedBank];
+  uint8_t mask;
   bool dot = false;
   bool voiceHold = selectButton.held && now - selectDownAt >= VoiceHoldMs;
+  if (voiceGesture || voiceHold || showMode || fxPage || selectedBank < bankCount)
+    userDisplay.hide();
   if (voiceGesture || voiceHold) {
     mask = VoiceGlyphs[voice];
     uint32_t startedAt = voiceGesture ? voiceTurnAt : selectDownAt + VoiceHoldMs;
     dot = ((now - startedAt) / VoiceBlinkHalfMs) % 2 == 0;
+  } else if (showMode) {
+    mask = ModeGlyphs[mode];
+    dot = fxPage;
   } else if (fxPage) {
     mask = FxGlyphs[unsigned(selectedFx)];
     dot = true;
+  } else if (selectedBank >= bankCount) {
+    uint8_t digit = 1 + selectedBank - bankCount;
+    mask = userDisplay.prefix(now, digit, clicks) ? 0x3e : Digits[digit];
+  } else {
+    mask = Digits[selectedBank];
   }
-  // The digit signals ERROR so the dot always identifies the encoder mode.
-  uint brightness = isStuttering() && (now / 55) % 2
-                        ? DisplayBrightness / 4
-                        : DisplayBrightness;
+  uint brightness = error.held ? errorBrightness(now) : DisplayBrightness;
   drawDisplay(mask, dot, brightness);
 }
 
@@ -331,11 +353,13 @@ void setup() {
   fxPot.begin(FxPot);
   speedPot.begin(SpeedPot);
   pitchPot.begin(PitchPot);
+  Editor::begin();
   showVersionLed();
   setupSpeech();
   announceVersion();
   startSpeechWorker();
   setSpeechControls(periodScale(speedPot.value()), periodScale(pitchPot.value()));
+  mode = pendingMode = readMode();
   lastGateEdge = micros() - GateDebounceUs;
   attachInterrupt(digitalPinToInterrupt(GatePin), gateInterrupt, CHANGE);
   delay(EncoderSettleMs);
@@ -353,8 +377,8 @@ void loop() {
     selectDownAt = now;
   }
 
-  int movement = takeEncoderMovement();
-  if (movement != 0) {
+  while (int movement = takeEncoderMovement()) {
+    ++clicks;
     lastActivityAt = now;
     if (selectButton.held || selectButton.raw || voiceGesture) {
       if (!voiceGesture) {
@@ -368,7 +392,7 @@ void loop() {
       selectedFx = Fx(constrain(int(selectedFx) + movement, 0, int(Fx::Count) - 1));
       setEffect(selectedFx, fxPot.value());
     } else {
-      selectedBank = constrain(int(selectedBank) + movement, 0, int(bankCount) - 1);
+      selectedBank = constrain(int(selectedBank) + movement, 0, int(bankCount + Editor::UserBanks) - 1);
     }
   }
 
@@ -376,8 +400,8 @@ void loop() {
     selectedVoice = pendingVoice;
     voiceGesture = false;
     fxPage = false;
-  } else if (selectChanged && !selectButton.held && now - selectDownAt < VoiceHoldMs) {
-    fxPage = !fxPage;
+  } else if (selectChanged && !selectButton.held) {
+    fxPage = now - selectDownAt < VoiceHoldMs && !fxPage;
   }
 
   bool errorChanged = error.update(digitalRead(ErrorPin) == LOW, now, ErrorDebounceMs);
@@ -385,28 +409,51 @@ void loop() {
     setErrorHeld(error.held);
   }
 
+  Mode raw = readMode();
+  if (raw != pendingMode) {
+    pendingMode = raw;
+    modeChangedAt = now;
+  }
+  if (mode != pendingMode && now - modeChangedAt >= 5) {
+    clearPending();
+    mode = pendingMode;
+    showMode = true;
+    modeShownAt = lastActivityAt = now;
+  }
+  if (showMode && now - modeShownAt >= 550) showMode = false;
+
   uint8_t events = takeGateEvents();
-  uint32_t pins = gpio_get_all();
-  constexpr uint32_t modePins = (1u << ModeA) | (1u << ModeB);
-  bool middlePosition = (pins & modePins) == modePins;
-  bool gateActive = (pins & (1u << GatePin)) == 0;
-  bool gateClosed = middlePosition && !gateActive;
-  if (middlePosition && ((events & GateClosed) || (gateClosed && !gateWasClosed))) {
+  bool gateActive = !gpio_get(GatePin);
+  bool gateClosed = mode == Gate && !gateActive;
+  if (mode == Gate && ((events & GateClosed) || (gateClosed && !gateWasClosed)))
     stopSpeech();
-  }
   gateWasClosed = gateClosed;
-
   uint8_t voice = voiceGesture ? pendingVoice : selectedVoice;
-  bool trigger = (events & GateOpened) && !gateClosed;
-  if (trigger) {
-    const Bank &current = banks[selectedBank];
-    size_t index = (constrain(sound.value(), 0, int(SoundMax)) * current.count) /
-                   (SoundMax + 1);
-    const char *text = current.entries[index];
-    const char *label = current.labels ? current.labels[index] : text;
-    triggerSpeech(text, label, current.phonetic, voice);
+  bool user = selectedBank >= bankCount;
+  unsigned count = user ? Editor::UserSlots : banks[selectedBank].count;
+  unsigned index = constrain(sound.value(), 0, int(SoundMax)) * count / (SoundMax + 1);
+  if ((events & GateOpened) && !gateClosed) {
+    if (mode == Gate) stopSpeech();
+    if (user) {
+      const auto &s = Editor::slot(selectedBank - bankCount, index);
+      if (*s.text) triggerSpeech(s.text, s.text, s.kind == 'P', voice, mode == Queue);
+    } else {
+      const Bank &current = banks[selectedBank];
+      const char *text = current.entries[index];
+      const char *label = current.labels ? current.labels[index] : text;
+      triggerSpeech(text, label, current.phonetic, voice, mode == Queue);
+    }
   }
-
+  static uint32_t statusAt = 0;
+  if (now - statusAt >= 50) {
+    statusAt = now;
+    snprintf(panelStatus, sizeof panelStatus,
+             "bank=%s%u slot=%u mode=%c voice=%u speed=%d pitch=%d fx=%u amount=%d",
+             user ? "U" : "", user ? unsigned(selectedBank - bankCount + 1) : unsigned(selectedBank),
+             index + 1, "SGq"[mode], unsigned(voice), speedPot.value(), pitchPot.value(),
+             unsigned(selectedFx), fxPot.value());
+  }
+  serviceSpeechConsole(voice);
   if (events || selectChanged || selectButton.held || errorChanged || error.held ||
       isSpeaking() || gateActive) {
     lastActivityAt = now;

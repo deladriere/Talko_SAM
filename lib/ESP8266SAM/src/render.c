@@ -13,7 +13,7 @@
 unsigned char wait1 = 7;
 unsigned char wait2 = 6;
 
-extern unsigned char A, X, Y;
+static unsigned char A, X, Y;
 extern unsigned char mem44;
 extern unsigned char mem47;
 extern unsigned char mem49;
@@ -374,6 +374,33 @@ pos48315:
 
 
 
+// Chord reuses the current vowel's formants and timing. A perfect fifth
+// resets three times per two root pulses, an octave twice per pulse.
+// The sampled consonant path remains a single voice.
+typedef struct { uint8_t a, b, c; } ChordPhase;
+
+static inline int chordSample(ChordPhase phase, unsigned frame, unsigned k)
+{
+    uint8_t a = phase.a + k * frequency1[frame] / 4;
+    uint8_t b = phase.b + k * frequency2[frame] / 4;
+    uint8_t c = phase.c + k * frequency3[frame] / 4;
+    int x = (int8_t)pgm_read_byte(&sinus[a]) * (amplitude1[frame] & 15);
+    int y = (int8_t)pgm_read_byte(&sinus[b]) * (amplitude2[frame] & 15);
+    int z = (int8_t)pgm_read_byte(&rectangle[c]) * (amplitude3[frame] & 15);
+    return (x + y + z) / 32;
+}
+
+static inline void advanceChord(ChordPhase *phase, unsigned frame, int reset)
+{
+    if (reset) {
+        *phase = (ChordPhase){0};
+    } else {
+        phase->a += frequency1[frame];
+        phase->b += frequency2[frame];
+        phase->c += frequency3[frame];
+    }
+}
+
 //void Code47574()
 void Render()
 {
@@ -707,6 +734,7 @@ if (DEBUG_ESP8266SAM_LIB)
 			signed char m53 = (signed char)mem53;
 			mem50 = mem53 & 128;
 			unsigned char m53abs = abs(m53);
+			if (!mem40) mem40 = 1;
 			mem51 = m53abs % mem40; //abs((char)m53) % mem40;
 			mem53 = (unsigned char)((signed char)(m53) / mem40);
             // interpolation range
@@ -799,6 +827,12 @@ if (DEBUG_ESP8266SAM_LIB)
 
 	Y = 0;
 	uint16_t pulseRemaining = TalkoSamPitchPeriod(pitches[0]);
+    uint16_t period = pulseRemaining;
+    // Start the harmony pulses apart, as in Kanabot. Keep their clocks
+    // running while dry so turning up the knob works mid-vowel.
+    unsigned fifthPhase = 65536 / 5, octavePhase = 65536 / 3;
+    unsigned step = (65536u + period / 2) / period;
+    ChordPhase fifth = {0}, octave = {0};
 	uint16_t voicedRemaining = pulseRemaining - (pulseRemaining >> 2);
 yield();
 if (DEBUG_ESP8266SAM_LIB)
@@ -844,6 +878,18 @@ if (DEBUG_ESP8266SAM_LIB)
 			unsigned int p2 = phase2 * 256;
 			unsigned int p3 = phase3 * 256;
 
+            const int amount = TalkoSamChordAmount();
+            const int fifthGain = (143 * amount) >> 8;
+            const int octaveGain = amount > 72 ? (166 * (amount - 72)) >> 8 : 0;
+            int body = 0;
+            if (amount) {
+                // SAM's formants alone can mask the new fundamentals.
+                // Let the voiced envelope carry a little of each pitch.
+                int level = (amplitude1[Y] & 15) + (amplitude2[Y] & 15);
+                int f = (int8_t)pgm_read_byte(&sinus[fifthPhase >> 8]);
+                int o = (int8_t)pgm_read_byte(&sinus[octavePhase >> 8]);
+                body = level * (fifthGain * f + octaveGain * o) / 64;
+            }
 			for (int k=0; k<5; k++) {
 				signed char sp1 = (signed char)pgm_read_byte(&sinus[0xff & (p1>>8)]);
 				signed char sp2 = (signed char)pgm_read_byte(&sinus[0xff & (p2>>8)]);
@@ -853,6 +899,17 @@ if (DEBUG_ESP8266SAM_LIB)
 				signed int rect = rp3 * ((unsigned char)amplitude3[Y] & 0x0f);
 				signed int mux = sin1 + sin2 + rect;
 				mux /= 32;
+                if (amount) {
+                    int mix = body + (256 - amount / 4) * mux + fifthGain * chordSample(fifth, Y, k);
+                    if (octaveGain) mix += octaveGain * chordSample(octave, Y, k);
+                    mux = mix / 256;
+                    // Aligned pulses can peak at nearly twice the solo level.
+                    // Compress only the peaks, leaving the dry path unchanged.
+                    if (mux > 84) mux = 84 + (mux - 84) / 5;
+                    if (mux < -84) mux = -84 + (mux + 84) / 5;
+                    if (mux > 127) mux = 127;
+                    if (mux < -128) mux = -128;
+                }
 				mux += 128; // Go from signed to unsigned amplitude
 				ary[k] = mux;
 				p1 += ((int)frequency1[Y]) * 256 / 4; // Compromise, this becomes a shift and works well
@@ -860,6 +917,12 @@ if (DEBUG_ESP8266SAM_LIB)
 				p3 += ((int)frequency3[Y]) * 256 / 4;
 			}
 			// output the accumulated value
+            fifthPhase += step + step / 2;
+            octavePhase += 2 * step;
+            advanceChord(&fifth, Y, fifthPhase >= 65536);
+            advanceChord(&octave, Y, octavePhase >= 65536);
+            fifthPhase &= 65535;
+            octavePhase &= 65535;
 			Output8BitAry(0, ary);
 			if (--frameRemaining != 0) goto pos48155;
 			Y++; //go to next amplitude
@@ -877,8 +940,13 @@ pos48155:
 		if (--pulseRemaining == 0)
 		{
 pos48159:
-            // fetch the next glottal pulse length
-			pulseRemaining = TalkoSamPitchPeriod(pitches[Y]);
+            if (mem39) {
+                fifthPhase = 65536 / 5;
+                octavePhase = 65536 / 3;
+                fifth = octave = (ChordPhase){0};
+            }
+            period = pulseRemaining = TalkoSamPitchPeriod(pitches[Y]);
+            step = (65536u + period / 2) / period;
 			voicedRemaining = pulseRemaining - (pulseRemaining >> 2);
 
 			// reset the formant wave generators to keep them in

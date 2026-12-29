@@ -5,10 +5,11 @@
 #include "esp8266sam_debug.h"
 #include "SamData.h"
 
-unsigned char A, X, Y;
+static unsigned char A, X, Y;
 //extern int debug;
 
-#define inputtemp (samdata->reciter.inputtemp)
+// Editor on core 0 may run while core 1 resets the synthesis workspace.
+static unsigned char inputtemp[256];
 
 void Code37055(unsigned char mem59)
 {
@@ -57,7 +58,7 @@ int TextToPhonemes(char *input) // Code36484
 	unsigned char mem64;      // position of '=' or current character
 	unsigned char mem65;     // position of ')'
 	unsigned char mem66;     // position of '('
-	unsigned char mem36653;
+
 
 	inputtemp[0] = 32;
 
@@ -81,9 +82,6 @@ int TextToPhonemes(char *input) // Code36484
 	X = 255;
 	inputtemp[X] = 27;
 	mem61 = 255;
-
-
-pos36550:
 	A = 255;
 	mem56 = 255;
 
@@ -100,7 +98,7 @@ pos36554:
 			mem56++;
 			X = mem56;
 			A = 155;
-			input[X] = 155;
+			input[X] = (char)155;
 			//goto pos36542;
 			//			Code39771(); 	//Code39777();
 			return 1;
@@ -112,6 +110,7 @@ pos36554:
 		Y = inputtemp[X];
 		A = pgm_read_byte(tab36376+Y)/*tab36376[Y]*/ & 1;
 		if(A != 0) break;
+		if (mem56 == 120) return 0;
 		mem56++;
 		X = mem56;
 		A = '.';
@@ -135,27 +134,16 @@ pos36554:
 	if(A != 0) goto pos36677;
 	A = 32;
 	inputtemp[X] = ' ';
+	if (mem56 == 120) return 0;
 	mem56++;
 	X = mem56;
-	if (X > 120) goto pos36654;
+
 	input[X] = A;
 	goto pos36554;
 
 	// -----
 
 	//36653 is unknown. Contains position
-
-pos36654:
-	input[X] = 155;
-	A = mem61;
-	mem36653 = A;
-	//	mem29 = A; // not used
-	//	Code36538(); das ist eigentlich
-	return 1;
-	//Code39771();
-	//go on if there is more input ???
-	mem61 = mem36653;
-	goto pos36550;
 
 pos36677:
 	A = mem57 & 128;
@@ -537,6 +525,7 @@ pos37461:
 	A = A & 127;
 	if (A != '=')
 	{
+		if (mem56 == 120) return 0;
 		mem56++;
 		X = mem56;
 		input[X] = A;

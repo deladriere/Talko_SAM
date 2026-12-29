@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <cassert>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -19,13 +21,42 @@ uint16_t TalkoSamSpeed(unsigned char base) { return std::max(1u, (base * scale +
 uint16_t TalkoSamPitchPeriod(unsigned char base) { return std::max(1u, ((base ? unsigned(base) : 256u) * scale + 128) >> 8); }
 void output(void *, unsigned char) { if (++samples > 5000000) std::abort(); }
 
+static void collect(void *ctx, unsigned char sample) {
+  static_cast<std::vector<unsigned char> *>(ctx)->push_back(sample);
+}
+
+static std::vector<unsigned char> renderChord(const char *codes, int amount) {
+  data = {};
+  setEffect(amount < 0 ? Fx::Off : Fx::Chord, amount < 0 ? 0 : amount);
+  char input[256] = {};
+  std::strcpy(input,codes);
+  input[std::strlen(input)] = '\x9b';
+  SetInput(input);
+  std::vector<unsigned char> audio;
+  assert(SAMMain(collect,&audio) && !audio.empty());
+  return audio;
+}
+
+static void checkChord() {
+  const char *line = "/HEH4LOW WER4LD.";
+  auto dry = renderChord(line,-1);
+  assert(renderChord(line,0) == dry && renderChord(line,70) == dry);
+  auto fifth = renderChord(line,1100), full = renderChord(line,4095);
+  assert(fifth.size() == dry.size() && full.size() == dry.size());
+  assert(fifth != dry && fifth != full && full != dry);
+  assert(renderChord("SH",-1) == renderChord("SH",4095));
+  assert(renderChord(line,0) == dry);
+  puts("Chord: exact dry bypass, distinct blends, same duration, single unvoiced SH");
+}
+
 int main() {
   setupEffects();
+  checkChord();
   unsigned entries = 0;
   for (const auto &b : banks) entries += b.count;
   printf("Bank count=%zu, entries=%u, voices=%d\n", bankCount, entries, voiceCount);
   unsigned renders = 0;
-  for (Fx fx : {Fx::Off, Fx::Growl}) {
+  for (Fx fx : {Fx::Off, Fx::Growl, Fx::Chord}) {
     setEffect(fx, 4095);
     for (unsigned s : {64u, 256u, 1024u}) {
       scale = s;
